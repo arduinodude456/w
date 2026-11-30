@@ -1,0 +1,75 @@
+// Service-Worker: setzt mehrteilige Byte-Videos zur Laufzeit virtuell zusammen.
+// Blockweises Streaming: 4-MB-Blöcke werden parallel geladen, zwischengespeichert und vorausgeladen.
+const streams = new Map();
+const B = 4 * 1024 * 1024, AHEAD = 6, KEEP = 40;
+
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+
+self.addEventListener('message', e => {
+  const d = e.data;
+  if (d && d.type === 'reg') {
+    if (!streams.has(d.id)) {
+      let off = 0;
+      const parts = d.parts.map(p => { const o = { url: p.url, size: p.size, start: off }; off += p.size; return o; });
+      streams.set(d.id, { parts, total: off, mime: d.mime || 'video/mp4', cache: new Map() });
+    }
+    if (e.ports && e.ports[0]) e.ports[0].postMessage('ok');
+  }
+});
+
+self.addEventListener('fetch', e => {
+  const m = new URL(e.request.url).pathname.match(/\/__wstream\/([^/]+)$/);
+  if (!m) return;
+  e.respondWith(serve(e.request, streams.get(decodeURIComponent(m[1]))));
+});
+
+function block(s, k) {
+  if (s.cache.has(k)) return s.cache.get(k);
+  const a = k * B, b = Math.min(a + B, s.total) - 1;
+  const jobs = [];
+  for (const p of s.parts) {
+    const pe = p.start + p.size - 1;
+    if (pe < a || p.start > b) continue;
+    const from = Math.max(a, p.start) - p.start, to = Math.min(b, pe) - p.start;
+    jobs.push(fetch(p.url, { headers: { Range: `bytes=${from}-${to}` } }).then(async r => {
+      if (r.status === 206) return new Uint8Array(await r.arrayBuffer());
+      if (r.status === 200) return new Uint8Array(await r.arrayBuffer()).subarray(from, to + 1);
+      throw new Error('http ' + r.status);
+    }));
+  }
+  const pr = Promise.all(jobs).then(arr => {
+    const out = new Uint8Array(b - a + 1); let o = 0;
+    for (const x of arr) { out.set(x, o); o += x.length; }
+    return out;
+  });
+  pr.catch(() => s.cache.delete(k));
+  s.cache.set(k, pr);
+  while (s.cache.size > KEEP) s.cache.delete(s.cache.keys().next().value);
+  return pr;
+}
+
+async function serve(req, s) {
+  if (!s) return new Response('unbekannter Stream', { status: 404 });
+  const rg = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
+  let a = 0, b = s.total - 1;
+  if (rg) {
+    if (rg[1] !== '') a = +rg[1];
+    if (rg[2] !== '') b = Math.min(+rg[2], s.total - 1);
+    if (rg[1] === '' && rg[2] !== '') { a = Math.max(0, s.total - +rg[2]); b = s.total - 1; }
+  }
+  if (a > b || a >= s.total) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + s.total } });
+  b = Math.min(b, a + 4 * B - 1); // max. 16 MB pro Antwort
+  const k0 = Math.floor(a / B), k1 = Math.floor(b / B);
+  try {
+    const blocks = await Promise.all(Array.from({ length: k1 - k0 + 1 }, (_, i) => block(s, k0 + i)));
+    for (let i = 1; i <= AHEAD; i++) if ((k1 + i) * B < s.total) block(s, k1 + i).catch(() => {}); // Vorausladen
+    const slices = blocks.map((u, i) => {
+      const bs = (k0 + i) * B;
+      return u.subarray(Math.max(a, bs) - bs, Math.min(b, bs + u.length - 1) - bs + 1);
+    });
+    return new Response(new Blob(slices), { status: 206, headers: {
+      'Content-Type': s.mime, 'Accept-Ranges': 'bytes', 'Content-Length': String(b - a + 1),
+      'Content-Range': `bytes ${a}-${b}/${s.total}`, 'Cache-Control': 'no-store' } });
+  } catch (err) { return new Response('Fehler: ' + err.message, { status: 502 }); }
+}
