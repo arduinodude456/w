@@ -370,7 +370,7 @@ const C = window.W_CONFIG;
 const $ = id => document.getElementById(id);
 const sb = supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
 let items = [], detailItem = null, user = null, videos = [], favs = new Set(), prog = {}, mode = 'all', signup = false, current = null, lastSave = 0;
-const VEXT = /\.(mp4|webm|mov|m4v|ogv)$/i, IEXT = /\.(jpe?g|png|webp)$/i;
+const VEXT = /\.(mp4|mkv|webm|mov|m4v|ogv)$/i, IEXT = /\.(jpe?g|png|webp)$/i;
 
 // ---------- Auth ----------
 function setMode(s){
@@ -462,10 +462,10 @@ async function loadVideos(){
   // bzw. 2 GB über die API) werden große Videos manchmal in mehrere Dateien aufgeteilt. Erkannt wird:
   // "Name-part1-3" / "Name_Teil 1 von 3" / "Name.part2of3" (jeweils einzeln abspielbare Teile, die beim
   // Abspielen virtuell zu einem durchgehenden Video zusammengefügt werden) sowie rohe Byte-Teile
-  // "Name.mp4.001", "Name.mp4.002" usw. (nicht einzeln abspielbar, werden vor der Wiedergabe heruntergeladen
+  // "Name.mp4.001", "Name.mkv.002" usw. (nicht einzeln abspielbar, werden vor der Wiedergabe heruntergeladen
   // und zu einer Datei zusammengesetzt, siehe startParts()).
   const PART_RE = /^(.*?)[\s._-]*(?:part|teil|pt)[\s._-]*0*(\d+)(?:[\s._-]*(?:of|von)?[\s._-]*0*(\d+))?$/i;
-  const BYTE_RE = /^(.*\.(?:mp4|webm|mov|m4v|ogv))\.(\d{2,3})$/i;
+  const BYTE_RE = /^(.*\.(?:mp4|mkv|webm|mov|m4v|ogv))\.(\d{2,3})$/i;
   const grp = {}, order = [];
   const addG = (key, f, n, total, name, bytes) => { if (!grp[key]) { grp[key] = { parts: [], total, name, bytes }; order.push(key); } grp[key].parts.push({ f, n }); };
   files.forEach(f => {
@@ -849,8 +849,8 @@ async function startParts(v, p, token){
     }
   }
   // Byte-Teile: bevorzugt per Service-Worker live streamen (Start sofort, Springen ohne Warten)
-  const ext = ((v.parts[0].path.match(/\.(mp4|webm|mov|m4v|ogv)/i) || [])[1] || 'mp4').toLowerCase();
-  const mime = { webm: 'video/webm', ogv: 'video/ogg' }[ext] || 'video/mp4';
+  const ext = ((v.parts[0].path.match(/\.(mp4|mkv|webm|mov|m4v|ogv)/i) || [])[1] || 'mp4').toLowerCase();
+  const mime = { mkv: 'video/x-matroska', webm: 'video/webm', ogv: 'video/ogg' }[ext] || 'video/mp4';
   const resume = () => p && p.seconds > 5 && p.seconds < el.duration - 10 ? p.seconds : 0;
   if (await swStream(v, mime, token)) {
     if (token !== playToken) return;
